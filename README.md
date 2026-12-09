@@ -184,6 +184,62 @@ The GPU values represent the GPUs visible to the job/node. For strict
 per-process GPU accounting, Slurm GRES accounting must be configured and GPU
 allocations should be exclusive.
 
+## Live monitoring with cgroups
+
+For selected jobs, run `seff --monitor` from the batch script and stop it with
+an `EXIT` trap. This keeps the monitor in the job's shell lifecycle:
+
+```bash
+seff --monitor --interval 10 &
+MONITOR_PID=$!
+cleanup() {
+    kill "$MONITOR_PID" 2>/dev/null || true
+    wait "$MONITOR_PID" 2>/dev/null || true
+}
+trap cleanup EXIT
+```
+
+The monitor reads the job cgroup on its compute node. A detached `seff`
+process started from `TaskProlog` did not remain alive long enough to publish a
+snapshot in the tested cluster setup, so do not use that hook to launch it in
+the background.
+
+For automatic cgroup-based collection without a monitor process per task, use
+the `seff-cgroup-agent` service. It runs as root on each compute node, scans
+local Slurm cgroup v2 directories named `job_<id>`, and writes each job/node
+snapshot to the owner's shared `~/public_html/seff/` directory. It does not
+change cgroup limits or reclaim memory. The collector currently requires a
+unified cgroup v2 hierarchy with Slurm job cgroups named `job_<id>`; verify
+that layout on a compute node before deploying it cluster-wide.
+
+Install the package and service on every compute node, with the shared home
+filesystem mounted there:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alissonchaves/seff/main/install-global.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/alissonchaves/seff/main/install-cgroup-agent.sh | sudo bash
+```
+
+Check one node with `sudo systemctl status seff-cgroup-agent` and
+`sudo journalctl -u seff-cgroup-agent -f`. For a one-time scan, run
+`sudo /usr/local/bin/seff-cgroup-agent --once --verbose`.
+
+CPU and memory are read from the job cgroup. GPU process rows from
+`nvidia-smi pmon` are associated with jobs through each PID's cgroup path.
+Per-process GPU sampling depends on driver support; NVIDIA documents that
+`pmon` support varies by device, and MIG utilization may be unavailable. GPU
+metrics are therefore empty when the driver cannot provide process rows.
+
+With cgroup v2, memory accounting can include file cache. The
+`jobacct_gather/cgroup` plugin's `no_file_cache` option changes accounting
+values but does not force the kernel to reclaim memory. Since this cluster has
+previously experienced memory pressure with that gather plugin, this direct
+collector reads cgroup files without changing `JobAcctGatherType`.
+
+The alternative `seff-monitor-agent` runs centrally on a login node and reads
+Slurm's `sstat` metrics. Enable either that publisher or the per-node cgroup
+agents for the dashboard, not both, to avoid duplicate rows.
+
 ## Development
 
 ```bash
