@@ -224,6 +224,26 @@ curl -fsSL https://raw.githubusercontent.com/alissonchaves/seff/main/install-glo
 curl -fsSL https://raw.githubusercontent.com/alissonchaves/seff/main/install-cgroup-agent.sh | sudo bash
 ```
 
+To install and configure every currently active Slurm node over SSH, use the
+cluster installer from a controller/login host. It writes the shared-home and
+sampling-interval settings shown below, installs the package and service, and
+starts the service on each node. By default, SSH connects as root; alternatively
+set `SEFF_REMOTE_USER` to an account with passwordless `sudo` on all nodes.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/alissonchaves/seff/main/install-cgroup-agent-cluster.sh
+chmod +x install-cgroup-agent-cluster.sh
+SEFF_REMOTE_USER=root \
+SEFF_SHARED_HOME_ROOT=/slurm_shared/home \
+SEFF_CGROUP_AGENT_INTERVAL=10 \
+./install-cgroup-agent-cluster.sh
+```
+
+It targets nodes in `idle`, `mix`, or `alloc` state. To limit installation to
+one partition, pass its name as the final argument, for example
+`./install-cgroup-agent-cluster.sh gpuPartition`. Nodes that are down or
+unreachable over SSH must be installed when they become available.
+
 If NSS reports a local home path on compute nodes, set the shared home root
 explicitly. For example, when user homes are under
 `/slurm_shared/home/<username>`, configure this on each node:
