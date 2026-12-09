@@ -213,6 +213,8 @@ the owner from a non-root job process or Slurm's `UserId` field, so the root
 change cgroup limits or reclaim memory. The collector currently requires a
 unified cgroup v2 hierarchy with Slurm job cgroups named `job_<id>`; verify
 that layout on a compute node before deploying it cluster-wide.
+It also reads `JobName` and `Command` from `scontrol show job`, which supplies
+the job name and submit-line column in the web page.
 
 Install the package and service on every compute node, with the shared home
 filesystem mounted there:

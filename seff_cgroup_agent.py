@@ -131,17 +131,27 @@ def cgroup_user_uid(job_cgroup, pids):
     return root_uid
 
 
-def slurm_job_uid(job_id):
-    """Resolve the submitting UID from Slurm when the job has no user PID yet."""
+def slurm_job_metadata(job_id):
+    """Read job owner, name, and submitted command from Slurm."""
+    metadata = {"uid": None, "job_name": None, "submit_line": None}
     try:
         result = subprocess.run(
             ["scontrol", "show", "job", "-o", job_id],
             capture_output=True, text=True, timeout=5, check=True,
         )
     except (FileNotFoundError, subprocess.SubprocessError):
-        return None
-    match = re.search(r"(?:^|\s)UserId=[^ (]+\((\d+)\)(?:\s|$)", result.stdout)
-    return int(match.group(1)) if match else None
+        return metadata
+    text = result.stdout
+    uid_match = re.search(r"(?:^|\s)UserId=[^ (]+\((\d+)\)(?:\s|$)", text)
+    name_match = re.search(r"(?:^|\s)JobName=(\S+)", text)
+    command_match = re.search(r"(?:^|\s)Command=(\S+)", text)
+    if uid_match:
+        metadata["uid"] = int(uid_match.group(1))
+    if name_match:
+        metadata["job_name"] = name_match.group(1)
+    if command_match:
+        metadata["submit_line"] = command_match.group(1)
+    return metadata
 
 
 def read_job_metrics(job_cgroup, pids):
@@ -333,6 +343,7 @@ class Collector:
         self.home_root = pathlib.Path(home_root) if home_root else None
         self.history = {}
         self.user_uid_cache = {}
+        self.job_metadata = {}
         self.known_jobs = self._load_state()
 
     def _load_state(self):
@@ -367,11 +378,14 @@ class Collector:
 
         for job_id, cgroup in job_cgroups.items():
             pids = list(iter_cgroup_pids(cgroup))
+            if job_id not in self.job_metadata:
+                self.job_metadata[job_id] = slurm_job_metadata(job_id)
+            metadata = self.job_metadata[job_id]
             uid = cgroup_user_uid(cgroup, pids)
             if uid is None:
                 uid = self.user_uid_cache.get(job_id)
             if uid is None:
-                uid = slurm_job_uid(job_id)
+                uid = metadata["uid"]
             if uid is None:
                 LOG.warning("Cannot determine owner for job %s cgroup %s", job_id, cgroup)
                 continue
@@ -396,8 +410,8 @@ class Collector:
             allocated_gpus = max(metrics["allocated_gpus"], gpu.get("count", 0))
             snapshot = {
                 "job_id": job_id,
-                "job_name": metrics["job_name"],
-                "submit_line": "—",
+                "job_name": metadata["job_name"] or metrics["job_name"],
+                "submit_line": metadata["submit_line"] or "—",
                 "state": "RUNNING",
                 "user": user.pw_name,
                 "node": self.node,
@@ -413,10 +427,11 @@ class Collector:
             current_users[job_id] = user
             snapshots_by_user.setdefault(user.pw_uid, (user, {}))[1][job_id] = snapshot
 
-        for job_id in list(self.history):
+        for job_id in set(self.history) | set(self.user_uid_cache) | set(self.job_metadata):
             if job_id not in job_cgroups:
                 self.history.pop(job_id, None)
                 self.user_uid_cache.pop(job_id, None)
+                self.job_metadata.pop(job_id, None)
 
         previous_users = self.known_jobs.copy()
         old_jobs = set(previous_users) - set(current_users)
