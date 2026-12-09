@@ -136,7 +136,7 @@ def slurm_job_metadata(job_id):
     metadata = {"uid": None, "job_name": None, "submit_line": None}
     try:
         result = subprocess.run(
-            ["scontrol", "show", "job", "-o", job_id],
+            ["scontrol", "show", "job", "-dd", "-o", job_id],
             capture_output=True, text=True, timeout=5, check=True,
         )
     except (FileNotFoundError, subprocess.SubprocessError):
@@ -145,12 +145,21 @@ def slurm_job_metadata(job_id):
     uid_match = re.search(r"(?:^|\s)UserId=[^ (]+\((\d+)\)(?:\s|$)", text)
     name_match = re.search(r"(?:^|\s)JobName=(\S+)", text)
     command_match = re.search(r"(?:^|\s)Command=(\S+)", text)
+    submit_match = re.search(
+        r"(?:^|\s)SubmitLine=(.*?)(?=\s+(?:WorkDir|StdErr|StdIn|StdOut|TresPerTask)=|$)",
+        text,
+    )
     if uid_match:
         metadata["uid"] = int(uid_match.group(1))
     if name_match:
         metadata["job_name"] = name_match.group(1)
-    if command_match:
-        metadata["submit_line"] = command_match.group(1)
+    submit_line = submit_match.group(1).strip() if submit_match else None
+    if submit_line in {"", "(null)", "N/A"}:
+        submit_line = None
+    command = command_match.group(1) if command_match else None
+    if command in {"(null)", "N/A"}:
+        command = None
+    metadata["submit_line"] = submit_line or command
     return metadata
 
 
