@@ -136,7 +136,7 @@ def slurm_job_metadata(job_id):
     metadata = {"uid": None, "job_name": None, "submit_line": None}
     try:
         result = subprocess.run(
-            ["scontrol", "show", "job", "-dd", "-o", job_id],
+            ["scontrol", "show", "job", "-dd", job_id],
             capture_output=True, text=True, timeout=5, check=True,
         )
     except (FileNotFoundError, subprocess.SubprocessError):
@@ -146,8 +146,9 @@ def slurm_job_metadata(job_id):
     name_match = re.search(r"(?:^|\s)JobName=(\S+)", text)
     command_match = re.search(r"(?:^|\s)Command=(\S+)", text)
     submit_match = re.search(
-        r"(?:^|\s)SubmitLine=(.*?)(?=\s+(?:WorkDir|StdErr|StdIn|StdOut|TresPerTask)=|$)",
+        r"(?:^|\s)SubmitLine=(.*?)(?=\s{2,}(?:WorkDir|StdErr|StdIn|StdOut|TresPerTask)=|$)",
         text,
+        re.DOTALL,
     )
     if uid_match:
         metadata["uid"] = int(uid_match.group(1))
@@ -353,6 +354,7 @@ class Collector:
         self.history = {}
         self.user_uid_cache = {}
         self.job_metadata = {}
+        self.job_metadata_checked = {}
         self.known_jobs = self._load_state()
 
     def _load_state(self):
@@ -387,9 +389,16 @@ class Collector:
 
         for job_id, cgroup in job_cgroups.items():
             pids = list(iter_cgroup_pids(cgroup))
-            if job_id not in self.job_metadata:
-                self.job_metadata[job_id] = slurm_job_metadata(job_id)
-            metadata = self.job_metadata[job_id]
+            metadata = self.job_metadata.setdefault(
+                job_id, {"uid": None, "job_name": None, "submit_line": None}
+            )
+            last_checked = self.job_metadata_checked.get(job_id, 0)
+            if not metadata["submit_line"] and now - last_checked >= 60:
+                fresh_metadata = slurm_job_metadata(job_id)
+                for key, value in fresh_metadata.items():
+                    if value and value not in {"(null)", "N/A"}:
+                        metadata[key] = value
+                self.job_metadata_checked[job_id] = now
             uid = cgroup_user_uid(cgroup, pids)
             if uid is None:
                 uid = self.user_uid_cache.get(job_id)
@@ -441,6 +450,7 @@ class Collector:
                 self.history.pop(job_id, None)
                 self.user_uid_cache.pop(job_id, None)
                 self.job_metadata.pop(job_id, None)
+                self.job_metadata_checked.pop(job_id, None)
 
         previous_users = self.known_jobs.copy()
         old_jobs = set(previous_users) - set(current_users)
