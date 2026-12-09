@@ -459,7 +459,11 @@ class Collector:
 
 def main():
     parser = argparse.ArgumentParser(description="Collect local Slurm job cgroups as root")
-    parser.add_argument("--interval", type=float, default=10, help="Sampling interval in seconds")
+    parser.add_argument(
+        "--interval", type=float,
+        default=os.environ.get("SEFF_CGROUP_AGENT_INTERVAL", "10"),
+        help="Sampling interval in seconds (default: SEFF_CGROUP_AGENT_INTERVAL or 10)",
+    )
     parser.add_argument("--once", action="store_true", help="Collect once and exit")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--cgroup-root", default="/sys/fs/cgroup")

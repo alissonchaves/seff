@@ -230,13 +230,17 @@ explicitly. For example, when user homes are under
 
 ```bash
 sudoedit /etc/default/seff-cgroup-agent
-# Add: SEFF_SHARED_HOME_ROOT=/slurm_shared/home
+# Add these settings (adjust the interval as needed):
+# SEFF_SHARED_HOME_ROOT=/slurm_shared/home
+# SEFF_CGROUP_AGENT_INTERVAL=10
 sudo systemctl restart seff-cgroup-agent
 ```
 
-The service passes this setting to the collector, which writes to
+The service passes these settings to the collector, which writes to
 `/slurm_shared/home/<username>/public_html/seff/`. You can also pass
-`--home-root /slurm_shared/home` when running the collector manually.
+`--home-root /slurm_shared/home` when running the collector manually. The
+interval is in seconds; for example, `SEFF_CGROUP_AGENT_INTERVAL=5` samples
+every five seconds. The default is 10 seconds.
 
 Check one node with `sudo systemctl status seff-cgroup-agent` and
 `sudo journalctl -u seff-cgroup-agent -f`. For a one-time scan, run
