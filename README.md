@@ -182,6 +182,17 @@ URL. It has no backend dependencies and refreshes every 10 seconds.
 Long submit lines are shortened in the table; hover over the cell to see the
 full command.
 
+To update the template and all existing user pages on a shared-home system,
+run `update-all-user-web.sh` as root on a host that mounts the shared homes:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alissonchaves/seff/main/update-all-user-web.sh | bash
+```
+
+The script updates `/etc/skel/public_html/seff/index.html` and every existing
+`<home>/public_html/seff/index.html` under `/slurm_shared/home`, keeping the
+existing file ownership and permissions.
+
 The GPU values represent the GPUs visible to the job/node. For strict
 per-process GPU accounting, Slurm GRES accounting must be configured and GPU
 allocations should be exclusive.
