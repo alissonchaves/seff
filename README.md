@@ -179,6 +179,8 @@ The page is available at `~/public_html/seff/index.html` and reads
 the JSON snapshots directly from the same directory. The directory must be
 shared between the login node and compute nodes, or exposed at the same web
 URL. It has no backend dependencies and refreshes every 10 seconds.
+Long submit lines are shortened in the table; hover over the cell to see the
+full command.
 
 The GPU values represent the GPUs visible to the job/node. For strict
 per-process GPU accounting, Slurm GRES accounting must be configured and GPU
