@@ -114,15 +114,34 @@ def process_environment(pid):
 
 
 def cgroup_user_uid(job_cgroup, pids):
+    root_uid = None
     for part in job_cgroup.parts:
         match = UID_CGROUP.fullmatch(part)
         if match:
-            return int(match.group(1))
+            uid = int(match.group(1))
+            if uid != 0:
+                return uid
+            root_uid = uid
     for pid in pids[:32]:
         uid = process_uid(pid)
-        if uid is not None:
+        # Slurm's step daemon can be the first PID in job_<id> and runs as
+        # root. Prefer an actual job process over that infrastructure PID.
+        if uid not in (None, 0):
             return uid
-    return None
+    return root_uid
+
+
+def slurm_job_uid(job_id):
+    """Resolve the submitting UID from Slurm when the job has no user PID yet."""
+    try:
+        result = subprocess.run(
+            ["scontrol", "show", "job", "-o", job_id],
+            capture_output=True, text=True, timeout=5, check=True,
+        )
+    except (FileNotFoundError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"(?:^|\s)UserId=[^ (]+\((\d+)\)(?:\s|$)", result.stdout)
+    return int(match.group(1)) if match else None
 
 
 def read_job_metrics(job_cgroup, pids):
@@ -239,9 +258,10 @@ def gpu_process_metrics(job_ids):
     return output
 
 
-def publish_user(user, snapshots, removed_job_ids, node):
+def publish_user(user, snapshots, removed_job_ids, node, home_root=None):
     """Update one user's shared web index while running with that user's UID."""
-    output_dir = pathlib.Path(user.pw_dir) / "public_html" / "seff"
+    home = pathlib.Path(home_root) / user.pw_name if home_root else pathlib.Path(user.pw_dir)
+    output_dir = home / "public_html" / "seff"
     output_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
     index_path = output_dir / "metrics-index.json"
     lock_path = output_dir / ".metrics-index.lock"
@@ -286,9 +306,9 @@ def publish_user(user, snapshots, removed_job_ids, node):
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def as_user(user, snapshots, removed_job_ids, node):
+def as_user(user, snapshots, removed_job_ids, node, home_root=None):
     if os.geteuid() != 0:
-        publish_user(user, snapshots, removed_job_ids, node)
+        publish_user(user, snapshots, removed_job_ids, node, home_root)
         return True
     pid = os.fork()
     if pid == 0:
@@ -296,7 +316,7 @@ def as_user(user, snapshots, removed_job_ids, node):
             os.initgroups(user.pw_name, user.pw_gid)
             os.setgid(user.pw_gid)
             os.setuid(user.pw_uid)
-            publish_user(user, snapshots, removed_job_ids, node)
+            publish_user(user, snapshots, removed_job_ids, node, home_root)
             os._exit(0)
         except BaseException as error:
             os.write(2, f"seff-cgroup-agent: cannot publish for {user.pw_name}: {error}\n".encode())
@@ -306,11 +326,13 @@ def as_user(user, snapshots, removed_job_ids, node):
 
 
 class Collector:
-    def __init__(self, cgroup_root, state_file, node):
+    def __init__(self, cgroup_root, state_file, node, home_root=None):
         self.cgroup_root = pathlib.Path(cgroup_root)
         self.state_file = pathlib.Path(state_file)
         self.node = node
+        self.home_root = pathlib.Path(home_root) if home_root else None
         self.history = {}
+        self.user_uid_cache = {}
         self.known_jobs = self._load_state()
 
     def _load_state(self):
@@ -347,8 +369,13 @@ class Collector:
             pids = list(iter_cgroup_pids(cgroup))
             uid = cgroup_user_uid(cgroup, pids)
             if uid is None:
+                uid = self.user_uid_cache.get(job_id)
+            if uid is None:
+                uid = slurm_job_uid(job_id)
+            if uid is None:
                 LOG.warning("Cannot determine owner for job %s cgroup %s", job_id, cgroup)
                 continue
+            self.user_uid_cache[job_id] = uid
             try:
                 user = pwd.getpwuid(uid)
             except KeyError:
@@ -389,20 +416,26 @@ class Collector:
         for job_id in list(self.history):
             if job_id not in job_cgroups:
                 self.history.pop(job_id, None)
+                self.user_uid_cache.pop(job_id, None)
 
-        old_jobs = set(self.known_jobs) - set(current_users)
+        previous_users = self.known_jobs.copy()
+        old_jobs = set(previous_users) - set(current_users)
+        moved_jobs = {
+            job_id for job_id, user in current_users.items()
+            if job_id in previous_users and previous_users[job_id].pw_uid != user.pw_uid
+        }
         for job_id, user in current_users.items():
             self.known_jobs[job_id] = user
 
         affected_uids = set(snapshots_by_user)
-        affected_uids.update(self.known_jobs[job_id].pw_uid for job_id in old_jobs if job_id in self.known_jobs)
+        affected_uids.update(previous_users[job_id].pw_uid for job_id in old_jobs | moved_jobs)
         for uid in affected_uids:
             user = snapshots_by_user.get(uid, (None, {}))[0]
             if user is None:
-                user = next((self.known_jobs[job_id] for job_id in old_jobs if job_id in self.known_jobs and self.known_jobs[job_id].pw_uid == uid), None)
-            removed = [job_id for job_id in old_jobs if job_id in self.known_jobs and self.known_jobs[job_id].pw_uid == uid]
-            if user and as_user(user, snapshots_by_user.get(uid, (user, {}))[1], removed, self.node):
-                for job_id in removed:
+                user = next((previous_users[job_id] for job_id in old_jobs | moved_jobs if previous_users[job_id].pw_uid == uid), None)
+            removed = [job_id for job_id in old_jobs | moved_jobs if previous_users[job_id].pw_uid == uid]
+            if user and as_user(user, snapshots_by_user.get(uid, (user, {}))[1], removed, self.node, self.home_root):
+                for job_id in old_jobs:
                     self.known_jobs.pop(job_id, None)
 
         self._save_state()
@@ -416,6 +449,10 @@ def main():
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--cgroup-root", default="/sys/fs/cgroup")
     parser.add_argument("--state-file", default="/var/lib/seff-cgroup-agent/jobs.json")
+    parser.add_argument(
+        "--home-root", default=os.environ.get("SEFF_SHARED_HOME_ROOT"),
+        help="shared home root (users' homes are <root>/<username>); defaults to NSS home directories",
+    )
     parser.add_argument("--node", default=os.uname().nodename.split(".", 1)[0])
     args = parser.parse_args()
     if args.interval <= 0:
@@ -429,7 +466,7 @@ def main():
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
     )
-    collector = Collector(args.cgroup_root, args.state_file, args.node)
+    collector = Collector(args.cgroup_root, args.state_file, args.node, args.home_root)
     stop_event = threading.Event()
     signal.signal(signal.SIGTERM, lambda _signum, _frame: stop_event.set())
     signal.signal(signal.SIGINT, lambda _signum, _frame: stop_event.set())

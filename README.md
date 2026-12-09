@@ -207,7 +207,9 @@ the background.
 For automatic cgroup-based collection without a monitor process per task, use
 the `seff-cgroup-agent` service. It runs as root on each compute node, scans
 local Slurm cgroup v2 directories named `job_<id>`, and writes each job/node
-snapshot to the owner's shared `~/public_html/seff/` directory. It does not
+snapshot to the owner's shared `~/public_html/seff/` directory. It identifies
+the owner from a non-root job process or Slurm's `UserId` field, so the root
+`slurmstepd` process is not mistaken for the job owner. It does not
 change cgroup limits or reclaim memory. The collector currently requires a
 unified cgroup v2 hierarchy with Slurm job cgroups named `job_<id>`; verify
 that layout on a compute node before deploying it cluster-wide.
@@ -219,6 +221,20 @@ filesystem mounted there:
 curl -fsSL https://raw.githubusercontent.com/alissonchaves/seff/main/install-global.sh | sudo bash
 curl -fsSL https://raw.githubusercontent.com/alissonchaves/seff/main/install-cgroup-agent.sh | sudo bash
 ```
+
+If NSS reports a local home path on compute nodes, set the shared home root
+explicitly. For example, when user homes are under
+`/slurm_shared/home/<username>`, configure this on each node:
+
+```bash
+sudoedit /etc/default/seff-cgroup-agent
+# Add: SEFF_SHARED_HOME_ROOT=/slurm_shared/home
+sudo systemctl restart seff-cgroup-agent
+```
+
+The service passes this setting to the collector, which writes to
+`/slurm_shared/home/<username>/public_html/seff/`. You can also pass
+`--home-root /slurm_shared/home` when running the collector manually.
 
 Check one node with `sudo systemctl status seff-cgroup-agent` and
 `sudo journalctl -u seff-cgroup-agent -f`. For a one-time scan, run

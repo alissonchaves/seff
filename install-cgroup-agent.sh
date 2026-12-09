@@ -28,6 +28,7 @@ Type=simple
 User=root
 Environment=PYTHONUNBUFFERED=1
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+EnvironmentFile=-/etc/default/seff-cgroup-agent
 ExecStart=$agent_bin --interval 10
 Restart=on-failure
 RestartSec=10
